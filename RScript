@@ -114,10 +114,7 @@ df_combined <- Reduce(
 # ============================================================================
 
 # IMPORTANT:
-# Only numeric columns will be used for:
-#   - imputation
-#   - log10 transformation
-#   - scaling
+# Only numeric columns will be used for imputation.
 #
 # Character/text columns are left completely untouched.
 
@@ -162,37 +159,7 @@ imputation_method <- match.arg(
 data_int <- as.data.frame(df_combined[intensity_cols])
 
 
-# ========================== MINIMAL IMPUTATION ==========================
-
-if (imputation_method == "minimal") {
-  
-  # Treat zeros and negative values as missing
-  data_int[data_int <= 0] <- NA
-  
-  # Find smallest positive value
-  min_positive <- min(
-    data_int[data_int > 0],
-    na.rm = TRUE
-  )
-  
-  if (!is.finite(min_positive)) {
-    stop(
-      "No positive values found in numeric intensity data – ",
-      "cannot perform minimal imputation."
-    )
-  }
-  
-  replacement_value <- min_positive / 10
-  
-  # Replace missing values
-  data_int[is.na(data_int)] <- replacement_value
-  
-  # Put processed numeric columns back
-  df_combined[intensity_cols] <- data_int
-}
-
-
-# ========================== RANDOM FOREST IMPUTATION ==========================
+# ========================== IMPUTATION ==========================
 
 if (imputation_method == "minimal") {
   
