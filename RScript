@@ -1,0 +1,273 @@
+# ========================== LOAD NECESSARY LIBRARIES ==========================
+# Install these if needed:
+# install.packages(c("dplyr", "openxlsx"))
+# install.packages("missForest")
+
+library(dplyr)
+library(openxlsx)
+library(missForest)  # For Random Forest Imputation
+
+
+# ========================== USER INPUT SECTION ==========================
+
+# 1) List all the Excel files you want to merge.
+file_paths <- c(
+  "C:/folder/filename.xlsx",
+  "C:/folder/filename.xlsx"
+  # Add more paths here
+)
+
+# 2) Set ppm tolerance for m/z grouping
+ppm_tolerance <- 5
+
+# 3) Choose imputation method:
+#    "minimal" or "random_forest"
+imputation_method <- "minimal"
+
+# 4) Output file path
+output_path <- paste0(
+  "C:/folder/filename",
+  imputation_method,
+  ".xlsx"
+)
+
+
+# ========================== LOAD DATA FILES ==========================
+
+dfs <- lapply(file_paths, function(fp) {
+  
+  df <- read.xlsx(fp)
+  
+  # Basic checks
+  if (!"mz" %in% names(df)) {
+    stop(paste("File", fp, "does not contain a column named 'mz'."))
+  }
+  
+  # Ensure mz is numeric
+  df$mz <- as.numeric(df$mz)
+  
+  return(df)
+})
+
+
+# ========================== PPM-BASED m/z GROUPING ==========================
+
+# Collect all m/z values across all files
+all_mz <- sort(unique(unlist(lapply(dfs, function(df) df$mz))))
+all_mz <- all_mz[!is.na(all_mz)]
+
+if (length(all_mz) == 0) {
+  stop("No valid m/z values found across input files.")
+}
+
+
+# Assign group IDs
+group_index <- integer(length(all_mz))
+current_group <- 1
+seed_mz <- all_mz[1]
+group_index[1] <- current_group
+
+for (i in 2:length(all_mz)) {
+  
+  mz_i <- all_mz[i]
+  ppm_diff <- abs(mz_i - seed_mz) / seed_mz * 1e6
+  
+  if (ppm_diff <= ppm_tolerance) {
+    group_index[i] <- current_group
+  } else {
+    current_group <- current_group + 1
+    seed_mz <- mz_i
+    group_index[i] <- current_group
+  }
+}
+
+
+# Representative m/z for each group
+group_mz_mean <- tapply(all_mz, group_index, mean)
+
+
+# Create lookup:
+# original m/z -> grouped m/z
+grouped_mz_vector <- group_mz_mean[group_index]
+mz_map <- setNames(grouped_mz_vector, all_mz)
+
+
+# Apply grouping
+dfs_grouped <- lapply(dfs, function(df) {
+  
+  df$mz <- mz_map[as.character(df$mz)]
+  
+  return(df)
+})
+
+
+# ========================== MERGE ALL DATA FRAMES ==========================
+
+df_combined <- Reduce(
+  function(x, y) full_join(x, y, by = "mz"),
+  dfs_grouped
+)
+
+
+# ============================================================================
+# IDENTIFY NUMERIC INTENSITY COLUMNS
+# ============================================================================
+
+# IMPORTANT:
+# Only numeric columns will be used for:
+#   - imputation
+#   - log10 transformation
+#   - scaling
+#
+# Character/text columns are left completely untouched.
+
+numeric_cols <- names(df_combined)[
+  sapply(df_combined, is.numeric)
+]
+
+# Remove mz from the intensity columns
+intensity_cols <- setdiff(numeric_cols, "mz")
+
+
+# Display which columns will be processed
+cat("\nNumeric columns selected for imputation/transformation:\n")
+print(intensity_cols)
+
+cat("\nText/non-numeric columns excluded from imputation:\n")
+non_numeric_cols <- setdiff(names(df_combined), c("mz", intensity_cols))
+
+if (length(non_numeric_cols) > 0) {
+  print(non_numeric_cols)
+} else {
+  cat("None\n")
+}
+
+
+# Safety check
+if (length(intensity_cols) == 0) {
+  stop("No numeric intensity columns were found.")
+}
+
+
+# ============================================================================
+# IMPUTATION + METABOANALYST-STYLE REPLACEMENT
+# ============================================================================
+
+imputation_method <- match.arg(
+  imputation_method,
+  choices = c("minimal", "random_forest")
+)
+
+# Extract ONLY numeric intensity columns
+data_int <- as.data.frame(df_combined[intensity_cols])
+
+
+# ========================== MINIMAL IMPUTATION ==========================
+
+if (imputation_method == "minimal") {
+  
+  # Treat zeros and negative values as missing
+  data_int[data_int <= 0] <- NA
+  
+  # Find smallest positive value
+  min_positive <- min(
+    data_int[data_int > 0],
+    na.rm = TRUE
+  )
+  
+  if (!is.finite(min_positive)) {
+    stop(
+      "No positive values found in numeric intensity data – ",
+      "cannot perform minimal imputation."
+    )
+  }
+  
+  replacement_value <- min_positive / 10
+  
+  # Replace missing values
+  data_int[is.na(data_int)] <- replacement_value
+  
+  # Put processed numeric columns back
+  df_combined[intensity_cols] <- data_int
+}
+
+
+# ========================== RANDOM FOREST IMPUTATION ==========================
+
+if (imputation_method == "minimal") {
+  
+  # Treat zeros and negative values as missing
+  data_int[data_int <= 0] <- NA
+  
+  # Find smallest positive value
+  min_positive <- min(
+    data_int[data_int > 0],
+    na.rm = TRUE
+  )
+  
+  if (!is.finite(min_positive)) {
+    stop(
+      "No positive values found in numeric intensity data – ",
+      "cannot perform minimal imputation."
+    )
+  }
+  
+  replacement_value <- min_positive / 10
+  
+  # Replace missing values
+  data_int[is.na(data_int)] <- replacement_value
+  
+  # Put processed numeric columns back
+  df_combined[intensity_cols] <- data_int
+  
+} else if (imputation_method == "random_forest") {
+  
+  # Treat zeros and negative values as missing
+  data_int[data_int <= 0] <- NA
+  
+  # Random Forest imputation
+  rf_imputed <- missForest(data_int)
+  
+  imputed <- rf_imputed$ximp
+  
+  # Find smallest positive value
+  min_positive <- min(
+    imputed[imputed > 0],
+    na.rm = TRUE
+  )
+  
+  if (!is.finite(min_positive)) {
+    stop(
+      "No positive values after random forest imputation – ",
+      "cannot apply MetaboAnalyst-style replacement."
+    )
+  }
+  
+  replacement_value <- min_positive / 10
+  
+  # Replace any remaining zeros/negatives
+  imputed[imputed <= 0] <- replacement_value
+  
+  # Put processed numeric columns back
+  df_combined[intensity_cols] <- imputed
+}
+
+
+# ========================== SAVE IMPUTED DATA ==========================
+
+write.xlsx(
+  df_combined,
+  output_path,
+  rowNames = FALSE
+)
+
+cat(
+  "\nCombined, ppm-merged, and",
+  imputation_method,
+  "imputed data saved to:\n",
+  output_path,
+  "\n"
+)
+
+
+
